@@ -25,6 +25,16 @@ from .__version__ import __version__, __title__
 
 log = logging.getLogger(__name__)
 
+# Packet layouts are fixed by the WebSocket binary market data protocol.
+# Use network byte order and unsigned integers, including 16-bit depth orders.
+_PACKET_STRUCTS = {
+    8: struct.Struct(">2I"),
+    28: struct.Struct(">7I"),
+    32: struct.Struct(">8I"),
+    44: struct.Struct(">11I"),
+    184: struct.Struct(">16I" + "IIH2x" * 10),
+}
+
 
 class KiteTickerClientProtocol(WebSocketClientProtocol):
     """Kite ticker autobahn WebSocket protocol."""
@@ -723,8 +733,17 @@ class KiteTicker(object):
         data = []
 
         for packet in packets:
-            instrument_token = self._unpack_int(packet, 0, 4)
-            segment = instrument_token & 0xff  # Retrive segment constant from instrument_token
+            packet_size = len(packet)
+            layout = _PACKET_STRUCTS.get(packet_size)
+            # Decode all fields at once rather than slicing and unpacking each integer.
+            if layout is None:
+                # Preserve validation of unknown packets, including struct.error for a short token.
+                fields = None
+                instrument_token = self._unpack_int(packet, 0, 4)
+            else:
+                fields = layout.unpack(packet)
+                instrument_token = fields[0]
+            segment = instrument_token & 0xff
 
             # Add price divisor based on segment
             if segment == self.EXCHANGE_MAP["cds"]:
@@ -734,109 +753,93 @@ class KiteTicker(object):
             else:
                 divisor = 100.0
 
-            # All indices are not tradable
-            tradable = False if segment == self.EXCHANGE_MAP["indices"] else True
+            tradable = segment != self.EXCHANGE_MAP["indices"]
+            if fields is None:
+                continue
+            last_price = fields[1] / divisor
 
-            # LTP packets
-            if len(packet) == 8:
+            if packet_size == 8:
                 data.append({
                     "tradable": tradable,
                     "mode": self.MODE_LTP,
                     "instrument_token": instrument_token,
-                    "last_price": self._unpack_int(packet, 4, 8) / divisor
+                    "last_price": last_price
                 })
-            # Indices quote and full mode
-            elif len(packet) == 28 or len(packet) == 32:
-                mode = self.MODE_QUOTE if len(packet) == 28 else self.MODE_FULL
-
+            elif packet_size == 28 or packet_size == 32:
+                mode = self.MODE_QUOTE if packet_size == 28 else self.MODE_FULL
+                close = fields[5] / divisor
                 d = {
                     "tradable": tradable,
                     "mode": mode,
                     "instrument_token": instrument_token,
-                    "last_price": self._unpack_int(packet, 4, 8) / divisor,
+                    "last_price": last_price,
                     "ohlc": {
-                        "high": self._unpack_int(packet, 8, 12) / divisor,
-                        "low": self._unpack_int(packet, 12, 16) / divisor,
-                        "open": self._unpack_int(packet, 16, 20) / divisor,
-                        "close": self._unpack_int(packet, 20, 24) / divisor
+                        "high": fields[2] / divisor,
+                        "low": fields[3] / divisor,
+                        "open": fields[4] / divisor,
+                        "close": close
                     }
                 }
+                d["change"] = (last_price - close) * 100 / close if close else 0
 
-                # Compute the change price using close price and last price
-                d["change"] = 0
-                if (d["ohlc"]["close"] != 0):
-                    d["change"] = (d["last_price"] - d["ohlc"]["close"]) * 100 / d["ohlc"]["close"]
-
-                # Full mode with timestamp
-                if len(packet) == 32:
+                if packet_size == 32:
                     try:
-                        timestamp = datetime.fromtimestamp(self._unpack_int(packet, 28, 32))
+                        timestamp = datetime.fromtimestamp(fields[7])
                     except Exception:
                         timestamp = None
-
                     d["exchange_timestamp"] = timestamp
 
                 data.append(d)
-            # Quote and full mode
-            elif len(packet) == 44 or len(packet) == 184:
-                mode = self.MODE_QUOTE if len(packet) == 44 else self.MODE_FULL
-
+            elif packet_size == 44 or packet_size == 184:
+                mode = self.MODE_QUOTE if packet_size == 44 else self.MODE_FULL
+                close = fields[10] / divisor
                 d = {
                     "tradable": tradable,
                     "mode": mode,
                     "instrument_token": instrument_token,
-                    "last_price": self._unpack_int(packet, 4, 8) / divisor,
-                    "last_traded_quantity": self._unpack_int(packet, 8, 12),
-                    "average_traded_price": self._unpack_int(packet, 12, 16) / divisor,
-                    "volume_traded": self._unpack_int(packet, 16, 20),
-                    "total_buy_quantity": self._unpack_int(packet, 20, 24),
-                    "total_sell_quantity": self._unpack_int(packet, 24, 28),
+                    "last_price": last_price,
+                    "last_traded_quantity": fields[2],
+                    "average_traded_price": fields[3] / divisor,
+                    "volume_traded": fields[4],
+                    "total_buy_quantity": fields[5],
+                    "total_sell_quantity": fields[6],
                     "ohlc": {
-                        "open": self._unpack_int(packet, 28, 32) / divisor,
-                        "high": self._unpack_int(packet, 32, 36) / divisor,
-                        "low": self._unpack_int(packet, 36, 40) / divisor,
-                        "close": self._unpack_int(packet, 40, 44) / divisor
+                        "open": fields[7] / divisor,
+                        "high": fields[8] / divisor,
+                        "low": fields[9] / divisor,
+                        "close": close
                     }
                 }
+                d["change"] = (last_price - close) * 100 / close if close else 0
 
-                # Compute the change price using close price and last price
-                d["change"] = 0
-                if (d["ohlc"]["close"] != 0):
-                    d["change"] = (d["last_price"] - d["ohlc"]["close"]) * 100 / d["ohlc"]["close"]
-
-                # Parse full mode
-                if len(packet) == 184:
+                if packet_size == 184:
                     try:
-                        last_trade_time = datetime.fromtimestamp(self._unpack_int(packet, 44, 48))
+                        last_trade_time = datetime.fromtimestamp(fields[11])
                     except Exception:
                         last_trade_time = None
 
                     try:
-                        timestamp = datetime.fromtimestamp(self._unpack_int(packet, 60, 64))
+                        timestamp = datetime.fromtimestamp(fields[15])
                     except Exception:
                         timestamp = None
 
                     d["last_trade_time"] = last_trade_time
-                    d["oi"] = self._unpack_int(packet, 48, 52)
-                    d["oi_day_high"] = self._unpack_int(packet, 52, 56)
-                    d["oi_day_low"] = self._unpack_int(packet, 56, 60)
+                    d["oi"] = fields[12]
+                    d["oi_day_high"] = fields[13]
+                    d["oi_day_low"] = fields[14]
                     d["exchange_timestamp"] = timestamp
 
-                    # Market depth entries.
-                    depth = {
-                        "buy": [],
-                        "sell": []
+                    # Each level has three values; the two padding bytes were skipped.
+                    d["depth"] = {
+                        "buy": [
+                            {"quantity": fields[i], "price": fields[i + 1] / divisor, "orders": fields[i + 2]}
+                            for i in range(16, 31, 3)
+                        ],
+                        "sell": [
+                            {"quantity": fields[i], "price": fields[i + 1] / divisor, "orders": fields[i + 2]}
+                            for i in range(31, 46, 3)
+                        ]
                     }
-
-                    # Compile the market depth lists.
-                    for i, p in enumerate(range(64, len(packet), 12)):
-                        depth["sell" if i >= 5 else "buy"].append({
-                            "quantity": self._unpack_int(packet, p, p + 4),
-                            "price": self._unpack_int(packet, p + 4, p + 8) / divisor,
-                            "orders": self._unpack_int(packet, p + 8, p + 10, byte_format="H")
-                        })
-
-                    d["depth"] = depth
 
                 data.append(d)
 
