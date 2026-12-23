@@ -65,6 +65,23 @@ class TestKiteConnectObject:
         # Change it back
         kiteconnect.set_access_token("<ACCESS-TOKEN>")
 
+    @responses.activate
+    def test_set_token_meth(self, kiteconnect):
+        assert kiteconnect.token is None
+        kiteconnect.set_token("<MY-PAT-TOKEN>")
+        assert kiteconnect.token == "<MY-PAT-TOKEN>"
+
+        responses.add(
+            responses.GET,
+            "{0}{1}".format(kiteconnect.root, kiteconnect._routes["portfolio.positions"]),
+            body='{"status": "success", "data": {"net": [], "day": []}}',
+            content_type="application/json",
+            status=200
+        )
+        kiteconnect.positions()
+        assert responses.calls[0].request.headers["Authorization"] == "token <MY-PAT-TOKEN>"
+        kiteconnect.set_token(None)
+
     @patch.object(KiteConnect, "_post", get_fake_token)
     def test_generate_session(self, kiteconnect):
         resp = kiteconnect.generate_session(
