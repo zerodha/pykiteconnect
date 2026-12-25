@@ -441,6 +441,9 @@ class KiteTicker(object):
 
         self.connect_timeout = connect_timeout
 
+        # Honor the documented `reconnect` flag which disables auto reconnection
+        self.reconnect = reconnect
+
         self.socket_url = "{root}?api_key={api_key}"\
             "&access_token={access_token}".format(
                 root=self.root,
@@ -490,6 +493,10 @@ class KiteTicker(object):
 
         self.factory.maxDelay = self.reconnect_max_delay
         self.factory.maxRetries = self.reconnect_max_tries
+
+        # Do not retry when auto reconnection is disabled
+        if not self.reconnect:
+            self.factory.stopTrying()
 
     def _user_agent(self):
         return (__title__ + "-python/").capitalize() + __version__
