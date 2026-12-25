@@ -46,3 +46,49 @@ class TestTicker:
         assert protocol.state == protocol.STATE_OPEN
 
         protocol.sendMessage(six.b(json.dumps({"message": "blah"})))
+
+
+def _disconnected_factory(reconnect):
+    """Build a ticker factory and simulate the server dropping the connection."""
+    from kiteconnect import KiteTicker
+
+    kws = KiteTicker("<API-KEY>", "<ACCESS-TOKEN>", reconnect=reconnect)
+    kws._create_connection(kws.socket_url)
+    kws.factory.clientConnectionLost(Mock(), None)
+    return kws.factory
+
+
+def _cancel_pending_retry(factory):
+    if factory._callID is not None and factory._callID.active():
+        factory._callID.cancel()
+        factory._callID = None
+
+
+def test_reconnect_disabled_does_not_retry_after_connection_lost():
+    factory = _disconnected_factory(reconnect=False)
+    try:
+        assert factory._callID is None
+        assert factory.continueTrying == 0
+    finally:
+        _cancel_pending_retry(factory)
+
+
+def test_reconnect_disabled_does_not_retry_after_connection_failed():
+    from kiteconnect import KiteTicker
+
+    kws = KiteTicker("<API-KEY>", "<ACCESS-TOKEN>", reconnect=False)
+    kws._create_connection(kws.socket_url)
+    kws.factory.clientConnectionFailed(Mock(), None)
+    try:
+        assert kws.factory._callID is None
+    finally:
+        _cancel_pending_retry(kws.factory)
+
+
+def test_reconnect_enabled_retries_after_connection_lost():
+    factory = _disconnected_factory(reconnect=True)
+    try:
+        assert factory._callID is not None
+        assert factory.retries == 1
+    finally:
+        _cancel_pending_retry(factory)
