@@ -571,15 +571,17 @@ class KiteTicker(object):
 
         - `instrument_tokens` is list of instrument instrument_tokens to subscribe
         """
+        self._send_subscribe(instrument_tokens)
+        for token in instrument_tokens:
+            self.subscribed_tokens[token] = self.MODE_QUOTE
+
+        return True
+
+    def _send_subscribe(self, instrument_tokens):
         try:
             self.ws.sendMessage(
                 six.b(json.dumps({"a": self._message_subscribe, "v": instrument_tokens}))
             )
-
-            for token in instrument_tokens:
-                self.subscribed_tokens[token] = self.MODE_QUOTE
-
-            return True
         except Exception as e:
             self._close(reason="Error while subscribe: {}".format(str(e)))
             raise
@@ -644,7 +646,8 @@ class KiteTicker(object):
             if self.debug:
                 log.debug("Resubscribe and set mode: {} - {}".format(mode, modes[mode]))
 
-            self.subscribe(modes[mode])
+            # Keep the requested mode for the next retry if set_mode fails.
+            self._send_subscribe(modes[mode])
             self.set_mode(mode, modes[mode])
 
     def _on_connect(self, ws, response):
