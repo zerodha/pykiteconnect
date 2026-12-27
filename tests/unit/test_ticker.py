@@ -2,11 +2,14 @@
 """Ticker tests"""
 import six
 import json
+import pytest
 from mock import Mock
 from base64 import b64encode
 from hashlib import sha1
 
 from autobahn.websocket.protocol import WebSocketProtocol
+
+from kiteconnect import KiteTicker
 
 
 class TestTicker:
@@ -46,3 +49,23 @@ class TestTicker:
         assert protocol.state == protocol.STATE_OPEN
 
         protocol.sendMessage(six.b(json.dumps({"message": "blah"})))
+
+    def test_resubscribe_retries_original_mode_after_send_failure(self):
+        kiteticker = KiteTicker("api_key", "access_token")
+        kiteticker.ws = Mock()
+        kiteticker.subscribe([123])
+        kiteticker.set_mode(kiteticker.MODE_FULL, [123])
+
+        # The subscribe message succeeds, but the mode message fails.
+        kiteticker.ws.sendMessage.side_effect = [None, IOError("disconnected")]
+        with pytest.raises(IOError):
+            kiteticker.resubscribe()
+
+        kiteticker.ws = Mock()
+        kiteticker.resubscribe()
+        messages = [json.loads(call[0][0].decode("utf-8"))
+                    for call in kiteticker.ws.sendMessage.call_args_list]
+        assert messages == [
+            {"a": "subscribe", "v": [123]},
+            {"a": "mode", "v": [kiteticker.MODE_FULL, [123]]}
+        ]
