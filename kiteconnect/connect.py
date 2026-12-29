@@ -169,7 +169,7 @@ class KiteConnect(object):
     }
 
     def __init__(self,
-                 api_key,
+                 api_key=None,
                  access_token=None,
                  root=None,
                  debug=False,
@@ -180,12 +180,13 @@ class KiteConnect(object):
         """
         Initialise a new Kite Connect client instance.
 
-        - `api_key` is the key issued to you
+        - `api_key` is the key issued to you. Required unless `access_token` is a Personal Access Token (PAT).
         - `access_token` is the token obtained after the login flow in
             exchange for the `request_token` . Pre-login, this will default to None,
         but once you have obtained it, you should
         persist it in a database or session to pass
         to the Kite Connect class initialisation for subsequent requests.
+        A PAT (`pat-...`) can be passed here as is.
         - `root` is the API end point root. Unless you explicitly
         want to send API requests to a non-default endpoint, this
         can be ignored.
@@ -240,7 +241,7 @@ class KiteConnect(object):
         self.session_expiry_hook = method
 
     def set_access_token(self, access_token):
-        """Set the `access_token` received after a successful authentication."""
+        """Set the `access_token` received after a successful authentication, or a Personal Access Token (PAT)."""
         self.access_token = access_token
 
     def login_url(self):
@@ -943,7 +944,10 @@ class KiteConnect(object):
             "User-Agent": self._user_agent()
         }
 
-        if self.api_key and self.access_token:
+        if self.access_token and self.access_token.startswith("pat-"):
+            # Personal Access Token already contains its api_key
+            headers["Authorization"] = "token {}".format(self.access_token)
+        elif self.api_key and self.access_token:
             # set authorization header
             auth_header = self.api_key + ":" + self.access_token
             headers["Authorization"] = "token {}".format(auth_header)
