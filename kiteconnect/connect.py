@@ -204,6 +204,7 @@ class KiteConnect(object):
         self.session_expiry_hook = None
         self.disable_ssl = disable_ssl
         self.access_token = access_token
+        self.token = None
         self.proxies = proxies if proxies else {}
 
         self.root = root or self._default_root_uri
@@ -242,6 +243,10 @@ class KiteConnect(object):
     def set_access_token(self, access_token):
         """Set the `access_token` received after a successful authentication."""
         self.access_token = access_token
+
+    def set_token(self, token):
+        """Set the `token` (Personal Access Token) for authentication."""
+        self.token = token
 
     def login_url(self):
         """Get the remote login url to which a user should be redirected to initiate the login flow."""
@@ -943,7 +948,9 @@ class KiteConnect(object):
             "User-Agent": self._user_agent()
         }
 
-        if self.api_key and self.access_token:
+        if self.token:
+            headers["Authorization"] = "token {}".format(self.token)
+        elif self.api_key and self.access_token:
             # set authorization header
             auth_header = self.api_key + ":" + self.access_token
             headers["Authorization"] = "token {}".format(auth_header)
