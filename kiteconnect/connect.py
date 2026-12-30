@@ -888,7 +888,7 @@ class KiteConnect(object):
             records.append(row)
 
         return records
-    
+
     def _parse_mf_instruments(self, data):
         # decode to string for Python 3
         d = data
