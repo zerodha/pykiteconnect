@@ -169,7 +169,7 @@ class KiteConnect(object):
     }
 
     def __init__(self,
-                 api_key,
+                 api_key=None,
                  access_token=None,
                  root=None,
                  debug=False,
@@ -180,12 +180,13 @@ class KiteConnect(object):
         """
         Initialise a new Kite Connect client instance.
 
-        - `api_key` is the key issued to you
+        - `api_key` is the key issued to you. Required unless `access_token` is a Personal Access Token (PAT).
         - `access_token` is the token obtained after the login flow in
             exchange for the `request_token` . Pre-login, this will default to None,
         but once you have obtained it, you should
         persist it in a database or session to pass
         to the Kite Connect class initialisation for subsequent requests.
+        A PAT (`pat-...`) can be passed here as is.
         - `root` is the API end point root. Unless you explicitly
         want to send API requests to a non-default endpoint, this
         can be ignored.
@@ -219,6 +220,11 @@ class KiteConnect(object):
         # disable requests SSL warning
         requests.packages.urllib3.disable_warnings()
 
+    @staticmethod
+    def _is_pat(token):
+        """Check if the token is a Personal Access Token (PAT). A PAT always starts with `pat-`."""
+        return bool(token) and token.startswith("pat-")
+
     def set_session_expiry_hook(self, method):
         """
         Set a callback hook for session (`TokenError` -- timeout, expiry etc.) errors.
@@ -240,11 +246,18 @@ class KiteConnect(object):
         self.session_expiry_hook = method
 
     def set_access_token(self, access_token):
-        """Set the `access_token` received after a successful authentication."""
+        """Set the `access_token` received after a successful authentication, or a Personal Access Token (PAT)."""
         self.access_token = access_token
+
+    def _require_connect_app(self, access_token=None):
+        """Raise an error unless the client uses a regular Kite Connect app, and not a PAT."""
+        credentials = (self.api_key, self.access_token, access_token)
+        if not self.api_key or any(self._is_pat(c) for c in credentials):
+            raise ex.InputException("This method needs a regular Kite Connect `api_key`. It does not work with a PAT.")
 
     def login_url(self):
         """Get the remote login url to which a user should be redirected to initiate the login flow."""
+        self._require_connect_app()
         return "%s?api_key=%s&v=%s" % (self._default_login_uri, self.api_key, self.kite_header_version)
 
     def generate_session(self, request_token, api_secret):
@@ -260,6 +273,7 @@ class KiteConnect(object):
         - `request_token` is the token obtained from the GET paramers after a successful login redirect.
         - `api_secret` is the API api_secret issued with the API key.
         """
+        self._require_connect_app()
         h = hashlib.sha256(self.api_key.encode("utf-8") + request_token.encode("utf-8") + api_secret.encode("utf-8"))
         checksum = h.hexdigest()
 
@@ -283,6 +297,7 @@ class KiteConnect(object):
 
         - `access_token` to invalidate. Default is the active `access_token`.
         """
+        self._require_connect_app(access_token)
         access_token = access_token or self.access_token
         return self._delete("api.token.invalidate", params={
             "api_key": self.api_key,
@@ -296,6 +311,7 @@ class KiteConnect(object):
         - `refresh_token` is the token obtained from previous successful login flow.
         - `api_secret` is the API api_secret issued with the API key.
         """
+        self._require_connect_app()
         h = hashlib.sha256(self.api_key.encode("utf-8") + refresh_token.encode("utf-8") + api_secret.encode("utf-8"))
         checksum = h.hexdigest()
 
@@ -316,6 +332,7 @@ class KiteConnect(object):
 
         - `refresh_token` is the token which is used to renew access token.
         """
+        self._require_connect_app()
         return self._delete("api.token.invalidate", params={
             "api_key": self.api_key,
             "refresh_token": refresh_token
@@ -943,7 +960,10 @@ class KiteConnect(object):
             "User-Agent": self._user_agent()
         }
 
-        if self.api_key and self.access_token:
+        if self._is_pat(self.access_token):
+            # Personal Access Token already contains its api_key
+            headers["Authorization"] = "token {}".format(self.access_token)
+        elif self.api_key and self.access_token:
             # set authorization header
             auth_header = self.api_key + ":" + self.access_token
             headers["Authorization"] = "token {}".format(auth_header)

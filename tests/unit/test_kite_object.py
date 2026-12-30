@@ -7,6 +7,9 @@ import requests
 from kiteconnect import KiteConnect
 import kiteconnect.exceptions as ex
 
+# Synthetic Personal Access Token: pat-<24 characters>-<32 characters>
+PAT = "pat-" + "a" * 24 + "-" + "b" * 32
+
 
 def get_fake_token(self, route, params=None):
     return {
@@ -64,6 +67,62 @@ class TestKiteConnectObject:
         assert kiteconnect.access_token == "<MY-ACCESS-TOKEN>"
         # Change it back
         kiteconnect.set_access_token("<ACCESS-TOKEN>")
+
+    @pytest.mark.parametrize("credentials,expected", [
+        ({"access_token": PAT}, "token " + PAT),
+        ({"api_key": "<API-KEY>", "access_token": PAT}, "token " + PAT),
+        ({"api_key": PAT[:28], "access_token": PAT[29:]}, "token " + PAT[:28] + ":" + PAT[29:]),
+        ({"api_key": "<API-KEY>", "access_token": "<ACCESS-TOKEN>"}, "token <API-KEY>:<ACCESS-TOKEN>"),
+        ({"access_token": "<ACCESS-TOKEN>"}, None),
+    ])
+    @responses.activate
+    def test_authorization_header(self, credentials, expected):
+        kite = KiteConnect(**credentials)
+        responses.add(responses.GET, kite.root + kite._routes["orders"], json={"data": []})
+        kite.orders()
+        assert responses.calls[0].request.headers.get("Authorization") == expected
+
+    @responses.activate
+    def test_set_access_token_switches_to_pat_and_back(self, kiteconnect):
+        responses.add(responses.GET, kiteconnect.root + kiteconnect._routes["orders"], json={"data": []})
+        for token in ("<ACCESS-TOKEN>", PAT, "<ACCESS-TOKEN>"):
+            kiteconnect.set_access_token(token)
+            kiteconnect.orders()
+        assert [c.request.headers["Authorization"] for c in responses.calls] == [
+            "token <API-KEY>:<ACCESS-TOKEN>", "token " + PAT, "token <API-KEY>:<ACCESS-TOKEN>"]
+
+    @pytest.mark.parametrize("credentials", [
+        {"access_token": PAT},
+        {"api_key": "<API-KEY>", "access_token": PAT},
+        {"api_key": PAT[:28], "access_token": PAT[29:]},
+        {},
+    ])
+    @pytest.mark.parametrize("method,args", [
+        ("login_url", ()),
+        ("generate_session", ("<REQUEST-TOKEN>", "<API-SECRET>")),
+        ("renew_access_token", ("<REFRESH-TOKEN>", "<API-SECRET>")),
+        ("invalidate_access_token", ()),
+        ("invalidate_refresh_token", ("<REFRESH-TOKEN>",)),
+    ])
+    def test_login_methods_need_connect_app(self, credentials, method, args):
+        kite = KiteConnect(**credentials)
+        with patch.object(kite, "_request") as request:
+            with pytest.raises(ex.InputException, match="does not work with a PAT"):
+                getattr(kite, method)(*args)
+        request.assert_not_called()
+
+    @patch.object(KiteConnect, "_post", get_fake_token)
+    def test_login_flow_with_only_api_key(self):
+        kite = KiteConnect(api_key="<API-KEY>")
+        assert "api_key=<API-KEY>" in kite.login_url()
+        kite.generate_session("<REQUEST-TOKEN>", "<API-SECRET>")
+        assert kite.access_token == "TOKEN"
+
+    def test_invalidate_access_token_rejects_pat_argument(self, kiteconnect):
+        with patch.object(kiteconnect, "_request") as request:
+            with pytest.raises(ex.InputException, match="does not work with a PAT"):
+                kiteconnect.invalidate_access_token(PAT)
+        request.assert_not_called()
 
     @patch.object(KiteConnect, "_post", get_fake_token)
     def test_generate_session(self, kiteconnect):
